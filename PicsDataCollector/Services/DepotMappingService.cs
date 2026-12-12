@@ -17,6 +17,13 @@ public class DepotMappingService
 
     private const int AppBatchSize = 500;
 
+    // Steam strips depots from answers after about 40,000 apps in one anonymous
+    // session while still answering, so a session is renewed well before that.
+    private const int AppsPerSession = 25_000;
+    private const int MaxFetchAttempts = 3;
+    private const uint CanaryAppId = 730; // Counter-Strike 2 always lists depots
+    private int _appsThisSession;
+
     private static readonly HttpClient HeaderImageHttpClient = new()
     {
         Timeout = TimeSpan.FromSeconds(10)
@@ -115,39 +122,37 @@ public class DepotMappingService
     {
         var allAppIds = new HashSet<uint>(appIds); // For fast DLC dedup
         var batches = appIds.Chunk(AppBatchSize).ToList();
-        int processedBatches = 0;
-        var semaphore = new SemaphoreSlim(3, 3); // Process 3 batches concurrently
+        var failed = new List<int>();
 
-        Console.WriteLine($"Processing {batches.Count} batches of apps (concurrency: 3)...");
+        // Batches run one at a time so a session renewal never cuts off another batch.
+        Console.WriteLine($"Processing {batches.Count} batches of apps...");
 
-        var tasks = batches.Select(async (batch, index) =>
+        for (int i = 0; i < batches.Count; i++)
         {
-            await semaphore.WaitAsync();
             try
             {
-                await ProcessBatchAsync(batch, allAppIds, index + 1);
-                var completed = Interlocked.Increment(ref processedBatches);
-                if (completed % 10 == 0)
-                {
-                    var percent = (completed * 100.0 / batches.Count);
-                    Console.WriteLine($"Progress: {completed}/{batches.Count} batches ({percent:F1}%) - {_depotToAppMappings.Count} depot mappings found");
-                }
+                await ProcessBatchAsync(batches[i], allAppIds, i + 1);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Warning: Failed to process batch {index + 1}: {ex.Message}");
+                failed.Add(i + 1);
+                Console.WriteLine($"Error: batch {i + 1} failed: {ex.Message}");
             }
-            finally
+            if ((i + 1) % 10 == 0)
             {
-                semaphore.Release();
-                await Task.Delay(50); // Small rate limit
+                Console.WriteLine($"Progress: {i + 1}/{batches.Count} batches ({(i + 1) * 100.0 / batches.Count:F1}%) - {_depotToAppMappings.Count} depot mappings found");
             }
-        });
-
-        await Task.WhenAll(tasks);
+            await Task.Delay(50); // Small rate limit
+        }
 
         RebuildDerivedOwners();
         Console.WriteLine($"Completed! Found {_depotToAppMappings.Count} depot mappings");
+
+        // A map missing whole batches must not be saved or published.
+        if (failed.Count > 0)
+        {
+            throw new InvalidOperationException($"{failed.Count} of {batches.Count} batches failed: {string.Join(", ", failed.Take(20))}");
+        }
     }
 
     public async Task<int> ResolveOrphanDepotsAsync(List<uint> orphanDepotIds, CancellationToken ct)
@@ -199,32 +204,9 @@ public class DepotMappingService
 
             try
             {
-                // Get access tokens
-                var tokensJob = _connectionService.Apps.PICSGetAccessTokens(batch, Enumerable.Empty<uint>());
-                var tokens = await WaitForCallbackAsync(tokensJob);
-
-                // Prepare product info requests
-                var appRequests = new List<SteamApps.PICSRequest>();
-                foreach (var appId in batch)
+                foreach (var app in await FetchAppsAsync(batch))
                 {
-                    var request = new SteamApps.PICSRequest(appId);
-                    if (tokens.AppTokens.TryGetValue(appId, out var token))
-                    {
-                        request.AccessToken = token;
-                    }
-                    appRequests.Add(request);
-                }
-
-                // Get product info
-                var productJob = _connectionService.Apps.PICSGetProductInfo(appRequests, Enumerable.Empty<SteamApps.PICSRequest>());
-                var productCallbacks = await WaitForAllProductInfoAsync(productJob);
-
-                foreach (var cb in productCallbacks)
-                {
-                    foreach (var app in cb.Apps.Values)
-                    {
-                        ProcessAppDepots(app.ID, app.KeyValues);
-                    }
+                    ProcessAppDepots(app.ID, app.KeyValues);
                 }
 
                 processedBatches++;
@@ -251,36 +233,13 @@ public class DepotMappingService
 
     private async Task ProcessBatchAsync(uint[] batch, HashSet<uint> allAppIds, int batchNumber)
     {
-        // Get access tokens
-        var tokensJob = _connectionService.Apps.PICSGetAccessTokens(batch, Enumerable.Empty<uint>());
-        var tokens = await WaitForCallbackAsync(tokensJob);
-
-        // Prepare product info requests
-        var appRequests = new List<SteamApps.PICSRequest>();
-        foreach (var appId in batch)
-        {
-            var request = new SteamApps.PICSRequest(appId);
-            if (tokens.AppTokens.TryGetValue(appId, out var token))
-            {
-                request.AccessToken = token;
-            }
-            appRequests.Add(request);
-        }
-
-        // Get product info
-        var productJob = _connectionService.Apps.PICSGetProductInfo(appRequests, Enumerable.Empty<SteamApps.PICSRequest>());
-        var productCallbacks = await WaitForAllProductInfoAsync(productJob);
-
         // Process apps and collect DLC apps to scan
         var dlcAppsToScan = new List<uint>();
-        foreach (var cb in productCallbacks)
+        foreach (var app in await FetchAppsAsync(batch))
         {
-            foreach (var app in cb.Apps.Values)
-            {
-                var dlcList = ProcessAppDepots(app.ID, app.KeyValues);
-                // Only scan DLC apps that aren't already in the main processing list
-                dlcAppsToScan.AddRange(dlcList.Where(dlcId => !allAppIds.Contains(dlcId)));
-            }
+            var dlcList = ProcessAppDepots(app.ID, app.KeyValues);
+            // Only scan DLC apps that aren't already in the main processing list
+            dlcAppsToScan.AddRange(dlcList.Where(dlcId => !allAppIds.Contains(dlcId)));
         }
 
         // Process DLC apps found in this batch
@@ -292,39 +251,11 @@ public class DepotMappingService
             var dlcBatches = dlcAppsToScan.Distinct().Chunk(100).ToList();
             foreach (var dlcBatch in dlcBatches)
             {
-                try
+                foreach (var dlcApp in await FetchAppsAsync(dlcBatch))
                 {
-                    var dlcTokensJob = _connectionService.Apps.PICSGetAccessTokens(dlcBatch, Enumerable.Empty<uint>());
-                    var dlcTokens = await WaitForCallbackAsync(dlcTokensJob);
-
-                    var dlcAppRequests = new List<SteamApps.PICSRequest>();
-                    foreach (var dlcAppId in dlcBatch)
-                    {
-                        var request = new SteamApps.PICSRequest(dlcAppId);
-                        if (dlcTokens.AppTokens.TryGetValue(dlcAppId, out var token))
-                        {
-                            request.AccessToken = token;
-                        }
-                        dlcAppRequests.Add(request);
-                    }
-
-                    var dlcProductJob = _connectionService.Apps.PICSGetProductInfo(dlcAppRequests, Enumerable.Empty<SteamApps.PICSRequest>());
-                    var dlcProductCallbacks = await WaitForAllProductInfoAsync(dlcProductJob);
-
-                    foreach (var dlcCb in dlcProductCallbacks)
-                    {
-                        foreach (var dlcApp in dlcCb.Apps.Values)
-                        {
-                            ProcessAppDepots(dlcApp.ID, dlcApp.KeyValues);
-                        }
-                    }
-
-                    await Task.Delay(25); // Small delay between DLC batches
+                    ProcessAppDepots(dlcApp.ID, dlcApp.KeyValues);
                 }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"  Warning: Failed to process DLC batch: {ex.Message}");
-                }
+                await Task.Delay(25); // Small delay between DLC batches
             }
         }
     }
@@ -518,62 +449,72 @@ public class DepotMappingService
         return null;
     }
 
-    private async Task<T> WaitForCallbackAsync<T>(AsyncJob<T> job, TimeSpan? timeout = null) where T : CallbackMsg
+    // FetchAppsAsync asks Steam about appIds. When Steam leaves depots out of
+    // every app and also out of the canary, the session is cut off, so it logs
+    // in again and retries. It throws if the answers stay stripped.
+    internal async Task<List<SteamApps.PICSProductInfoCallback.PICSProductInfo>> FetchAppsAsync(IReadOnlyCollection<uint> appIds)
     {
-        var tcs = new TaskCompletionSource<T>();
-        var jobId = job.JobID;
-
-        Action<T>? handler = null;
-        handler = callback =>
+        for (int attempt = 1; ; attempt++)
         {
-            if (callback.JobID == jobId)
+            if (_appsThisSession + appIds.Count > AppsPerSession)
             {
-                tcs.TrySetResult(callback);
+                await RenewSessionAsync();
             }
-        };
-
-        using var subscription = _connectionService.CallbackManager.Subscribe(handler!);
-        using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(5));
-
-        while (!tcs.Task.IsCompleted && !cts.Token.IsCancellationRequested)
-        {
-            _connectionService.CallbackManager.RunWaitCallbacks(TimeSpan.FromMilliseconds(50));
-            await Task.Delay(10);
+            string problem;
+            try
+            {
+                var apps = await GetProductInfoAsync(appIds);
+                if (apps.Any(a => HasDepots(a.KeyValues)) || await CanaryHasDepotsAsync())
+                {
+                    return apps;
+                }
+                problem = "Steam left out their depots";
+            }
+            catch (Exception ex)
+            {
+                problem = ex.Message;
+            }
+            if (attempt == MaxFetchAttempts)
+            {
+                throw new InvalidOperationException($"Fetching {appIds.Count} apps failed {attempt} times: {problem}");
+            }
+            Console.WriteLine($"  Fetching {appIds.Count} apps failed (attempt {attempt}/{MaxFetchAttempts}): {problem}");
+            await RenewSessionAsync();
         }
-
-        return await tcs.Task;
     }
 
-    private async Task<IReadOnlyList<SteamApps.PICSProductInfoCallback>> WaitForAllProductInfoAsync(
-        AsyncJobMultiple<SteamApps.PICSProductInfoCallback> job)
+    private async Task<List<SteamApps.PICSProductInfoCallback.PICSProductInfo>> GetProductInfoAsync(IReadOnlyCollection<uint> appIds)
     {
-        var callbacks = new List<SteamApps.PICSProductInfoCallback>();
-        var jobId = job.JobID;
-        var isCompleted = false;
-
-        Action<SteamApps.PICSProductInfoCallback>? handler = null;
-        handler = callback =>
+        _appsThisSession += appIds.Count;
+        var tokens = await _connectionService.Apps.PICSGetAccessTokens(appIds, []).ToTask().WaitAsync(TimeSpan.FromMinutes(2));
+        var requests = appIds.Select(id => tokens.AppTokens.TryGetValue(id, out var token)
+            ? new SteamApps.PICSRequest(id, token)
+            : new SteamApps.PICSRequest(id)).ToList();
+        var results = await _connectionService.Apps.PICSGetProductInfo(requests, []).ToTask().WaitAsync(TimeSpan.FromMinutes(5));
+        if (results.Failed || results.Results == null)
         {
-            if (callback.JobID == jobId)
-            {
-                callbacks.Add(callback);
-                if (!callback.ResponsePending)
-                {
-                    isCompleted = true;
-                }
-            }
-        };
-
-        using var subscription = _connectionService.CallbackManager.Subscribe(handler!);
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-
-        while (!isCompleted && !cts.Token.IsCancellationRequested)
-        {
-            _connectionService.CallbackManager.RunWaitCallbacks(TimeSpan.FromMilliseconds(100));
-            await Task.Delay(10);
+            throw new TimeoutException("Steam did not finish answering");
         }
+        return results.Results.SelectMany(cb => cb.Apps.Values).ToList();
+    }
 
-        return callbacks.AsReadOnly();
+    private async Task<bool> CanaryHasDepotsAsync()
+    {
+        var apps = await GetProductInfoAsync([CanaryAppId]);
+        return apps.Any(a => HasDepots(a.KeyValues));
+    }
+
+    private async Task RenewSessionAsync()
+    {
+        await _connectionService.RenewSessionAsync();
+        _appsThisSession = 0;
+    }
+
+    internal static bool HasDepots(KeyValue kv)
+    {
+        var appinfo = kv["appinfo"];
+        var depots = appinfo != KeyValue.Invalid ? appinfo["depots"] : kv["depots"];
+        return depots != KeyValue.Invalid && depots.Children.Any(d => uint.TryParse(d.Name, out _));
     }
 
     /// <summary>

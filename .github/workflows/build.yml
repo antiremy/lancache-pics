@@ -17,7 +17,7 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 8.0.x
+        dotnet-version: 10.0.x
 
     - name: Restore dependencies
       run: dotnet restore lancache-pics.sln
@@ -36,4 +36,4 @@ jobs:
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### Project Details" >> $GITHUB_STEP_SUMMARY
         echo "- **Configuration**: Release" >> $GITHUB_STEP_SUMMARY
-        echo "- **.NET Version**: 8.0.x" >> $GITHUB_STEP_SUMMARY
+        echo "- **.NET Version**: 10.0.x" >> $GITHUB_STEP_SUMMARY

@@ -40,7 +40,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Restore dependencies
         run: dotnet restore PicsDataCollector/PicsDataCollector.csproj
@@ -66,6 +66,28 @@ jobs:
             echo "Running manual ${{ github.event.inputs.mode }} update"
           fi
 
+      - name: Download latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/latest
+          LATEST_TAG=$(gh release list --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || echo "")
+          if [ -z "$LATEST_TAG" ]; then
+            echo "No release yet"
+            exit 0
+          fi
+          gh release download "$LATEST_TAG" -p pics_depot_mappings.json -D /tmp/latest
+          echo "Latest release $LATEST_TAG has $(jq '.depotMappings | length' /tmp/latest/pics_depot_mappings.json) depots"
+
+      - name: Seed incremental run from latest release
+        if: steps.mode.outputs.mode == 'incremental'
+        run: |
+          if [ -f /tmp/latest/pics_depot_mappings.json ]; then
+            cp /tmp/latest/pics_depot_mappings.json output/pics_depot_mappings.json
+          else
+            echo "No release to seed from, so this run rebuilds the whole map"
+          fi
+
       - name: Run PICS data collector (Incremental)
         if: steps.mode.outputs.mode == 'incremental'
         env:
@@ -80,40 +102,37 @@ jobs:
         run: dotnet run --project PicsDataCollector/PicsDataCollector.csproj --configuration Release -- --full
         timeout-minutes: 240
 
+      - name: Refuse a map cut short
+        run: |
+          NEW=$(jq '.depotMappings | length' output/pics_depot_mappings.json)
+          echo "New map has $NEW depots"
+          if [ ! -f /tmp/latest/pics_depot_mappings.json ]; then
+            if [ "$NEW" -lt "$MIN_DEPOTS" ]; then
+              echo "::error::First map has only $NEW depots, fewer than $MIN_DEPOTS"
+              exit 1
+            fi
+            exit 0
+          fi
+          OLD=$(jq '.depotMappings | length' /tmp/latest/pics_depot_mappings.json)
+          if [ $((NEW * 100)) -lt $((OLD * (100 - MAX_DROP_PERCENT))) ]; then
+            echo "::error::New map has $NEW depots, down from $OLD. Steam probably cut the run short, so nothing is published."
+            exit 1
+          fi
+        env:
+          MAX_DROP_PERCENT: 5
+          MIN_DEPOTS: 200000
+
       - name: Check for changes
         id: check_changes
         run: |
-          # Compare generated file against latest release to detect changes
-          if [ -f output/pics_depot_mappings.json ]; then
-            NEW_HASH=$(sha256sum output/pics_depot_mappings.json | cut -d' ' -f1)
-
-            # Try to download the file from the latest release for comparison
-            LATEST_TAG=$(gh release list --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || echo "")
-            if [ -n "$LATEST_TAG" ]; then
-              gh release download "$LATEST_TAG" -p "pics_depot_mappings.json" -D /tmp/old_release 2>/dev/null || true
-              if [ -f /tmp/old_release/pics_depot_mappings.json ]; then
-                OLD_HASH=$(sha256sum /tmp/old_release/pics_depot_mappings.json | cut -d' ' -f1)
-                if [ "$NEW_HASH" == "$OLD_HASH" ]; then
-                  echo "changed=false" >> $GITHUB_OUTPUT
-                  echo "No changes detected compared to latest release"
-                else
-                  echo "changed=true" >> $GITHUB_OUTPUT
-                  echo "Changes detected compared to latest release"
-                fi
-              else
-                echo "changed=true" >> $GITHUB_OUTPUT
-                echo "No previous release found to compare - treating as changed"
-              fi
-            else
-              echo "changed=true" >> $GITHUB_OUTPUT
-              echo "No releases exist yet - treating as changed"
-            fi
-          else
+          NEW_HASH=$(sha256sum output/pics_depot_mappings.json | cut -d' ' -f1)
+          if [ -f /tmp/latest/pics_depot_mappings.json ] && [ "$NEW_HASH" == "$(sha256sum /tmp/latest/pics_depot_mappings.json | cut -d' ' -f1)" ]; then
             echo "changed=false" >> $GITHUB_OUTPUT
-            echo "Output file not found"
+            echo "No changes detected compared to latest release"
+          else
+            echo "changed=true" >> $GITHUB_OUTPUT
+            echo "Changes detected compared to latest release"
           fi
-        env:
-          GH_TOKEN: ${{ github.token }}
 
       - name: Create release with data file
         if: steps.check_changes.outputs.changed == 'true'

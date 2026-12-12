@@ -81,6 +81,21 @@ public class SteamConnectionService
         throw new Exception($"Failed to connect after {MaxRetries} attempts. Last error: {lastException?.Message}", lastException);
     }
 
+    // Steam stops sending depots to an anonymous session after about 40,000
+    // apps, so long runs log in again from time to time.
+    public async Task RenewSessionAsync()
+    {
+        Console.WriteLine("Starting a new Steam session...");
+        _steamUser.LogOff();
+        _steamClient.Disconnect();
+        for (int i = 0; i < 100 && _steamClient.IsConnected; i++)
+        {
+            await Task.Delay(100);
+        }
+        await Task.Delay(500); // let the old session's disconnect callback run first
+        await ConnectAndLoginAsync();
+    }
+
     private async Task AttemptConnectAndLoginAsync()
     {
         _connectedTcs = new TaskCompletionSource();

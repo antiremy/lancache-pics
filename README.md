@@ -1,6 +1,19 @@
 # Steam PICS Depot Mappings
 
-Automated collection of Steam depot-to-app mappings using the Product Information and Content System (PICS) via SteamKit2. Updated hourly via GitHub Actions and published to [Releases](https://github.com/regix1/lancache-pics/releases/latest).
+Automated collection of Steam depot-to-app mappings using the Product Information and Content System (PICS) via SteamKit2. Updated hourly via GitHub Actions and published to [Releases](https://github.com/antiremy/lancache-pics/releases/latest).
+
+## About this fork
+
+This is a fork of [regix1/lancache-pics](https://github.com/regix1/lancache-pics). Since October 29, 2026, the original has published maps with about 81,000 depots instead of about 250,000, missing most apps with IDs above about 1,050,000 ([regix1/lancache-pics#1](https://github.com/regix1/lancache-pics/issues/1)).
+
+The cause: after about 40,000 apps in one anonymous session, Steam keeps answering PICS requests but leaves out every app's depots. Nothing failed, so the short map was published. This fork:
+
+- Logs in again every 25,000 apps, and whenever a batch comes back with no depots and Counter-Strike 2 (app 730) has none either. A batch is tried 3 times, and a run with a failed batch fails without saving.
+- Starts each incremental run from the latest release instead of an empty file.
+- Refuses to publish a map with more than 5% fewer depots than the latest release, or a first map with fewer than 200,000.
+- Runs on .NET 10, since .NET 8 support ended on November 10, 2026.
+
+The file format is unchanged.
 
 ## What is this?
 
@@ -9,10 +22,10 @@ Steam organizes game content into "depots" (content packages) and "apps" (games/
 ## Download
 
 ```bash
-curl -LO https://github.com/regix1/lancache-pics/releases/latest/download/pics_depot_mappings.json
+curl -LO https://github.com/antiremy/lancache-pics/releases/latest/download/pics_depot_mappings.json
 ```
 
-Or visit the [latest release](https://github.com/regix1/lancache-pics/releases/latest).
+Or visit the [latest release](https://github.com/antiremy/lancache-pics/releases/latest).
 
 ## Data Format
 
@@ -97,8 +110,8 @@ The collector connects to Steam anonymously via SteamKit2 and queries the PICS p
 
 ### Collection Process
 
-1. **App list retrieval** - Fetches the complete Steam app list via `ISteamApps/GetAppList/v2` (no API key needed), falling back to `IStoreService/GetAppList/v1` (requires API key)
-2. **PICS enumeration** - Queries `PICSGetProductInfo` in batches of 200 apps with 150ms delay between batches
+1. **App list retrieval** - Fetches the complete Steam app list via `IStoreService/GetAppList/v1`, which needs a Steam API key. The keyless `ISteamApps/GetAppList/v2` is tried first but now returns 404
+2. **PICS enumeration** - Queries `PICSGetProductInfo` in batches of 500 apps, one batch at a time, logging in again every 25,000 apps
 3. **Data extraction** - For each app, extracts depot IDs, depot ownership (`depotfromapp`), app type, app name, and header image URL from PICS KeyValue data
 4. **DLC discovery** - Reads `listofdlc` from both `common` and `extended` so DLC is found whichever section Steam used
 5. **Output** - Writes `pics_depot_mappings.json` to `output/` and uploads to GitHub Releases
@@ -115,10 +128,10 @@ Only creates a new release when the data has actually changed (SHA-256 hash comp
 ## Run Locally
 
 ```bash
-git clone https://github.com/regix1/lancache-pics.git
+git clone https://github.com/antiremy/lancache-pics.git
 cd lancache-pics/PicsDataCollector
 
-# Optional: set Steam API key for app list fallback
+# Steam API key for the app list
 export STEAM_API_KEY="YOUR_KEY_HERE"
 
 dotnet run                                    # auto-detect mode
@@ -159,7 +172,7 @@ No arguments defaults to auto-detection: incremental if existing data is found, 
 
 ## Technical Details
 
-- **Runtime**: .NET 8.0
+- **Runtime**: .NET 10.0
 - **Steam connection**: Anonymous login via SteamKit2 (no credentials required for PICS data)
 - **Batch size**: 200 apps per PICS request, 150ms between batches
 - **Header images**: Resolves `header_image` from PICS `common` section, validates URLs against multiple Steam CDN domains (`shared.akamai.steamstatic.com`, `shared.fastly.steamstatic.com`) and picks the first that responds
