@@ -150,6 +150,8 @@ dotnet run -- --resolve-depots-file depots.txt # re-resolve depots from file
 | `--resolve-depots <ids>` | Comma-separated depot IDs to re-resolve |
 | `--resolve-depots-file <path>` | File with one depot ID per line to re-resolve |
 
+The workflow passes `extra-depots.txt` to every run. It lists depots whose apps Steam leaves out of `IStoreService/GetAppList`, such as Fall Guys, so a normal run never asks about them. Add a depot there when a game you download stays unnamed but Steam shows its app to anonymous logins.
+
 No arguments defaults to auto-detection: incremental if existing data is found, full otherwise.
 
 ## GitHub Actions Setup

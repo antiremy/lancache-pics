@@ -92,14 +92,14 @@ jobs:
         if: steps.mode.outputs.mode == 'incremental'
         env:
           STEAM_API_KEY: ${{ secrets.STEAM_KEY }}
-        run: dotnet run --project PicsDataCollector/PicsDataCollector.csproj --configuration Release -- --incremental
+        run: dotnet run --project PicsDataCollector/PicsDataCollector.csproj --configuration Release -- --incremental --resolve-depots-file extra-depots.txt
         timeout-minutes: 60
 
       - name: Run PICS data collector (Full)
         if: steps.mode.outputs.mode == 'full'
         env:
           STEAM_API_KEY: ${{ secrets.STEAM_KEY }}
-        run: dotnet run --project PicsDataCollector/PicsDataCollector.csproj --configuration Release -- --full
+        run: dotnet run --project PicsDataCollector/PicsDataCollector.csproj --configuration Release -- --full --resolve-depots-file extra-depots.txt
         timeout-minutes: 240
 
       - name: Refuse a map cut short
