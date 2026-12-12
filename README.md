@@ -2,9 +2,9 @@
 
 Automated collection of Steam depot-to-app mappings using the Product Information and Content System (PICS) via SteamKit2. Updated hourly via GitHub Actions and published to [Releases](https://github.com/antiremy/lancache-pics/releases/latest).
 
-## About this fork
+## About this repository
 
-This is a fork of [regix1/lancache-pics](https://github.com/regix1/lancache-pics). Since October 29, 2026, the original has published maps with about 81,000 depots instead of about 250,000, missing most apps with IDs above about 1,050,000 ([regix1/lancache-pics#1](https://github.com/regix1/lancache-pics/issues/1)).
+This repository started as a fork of [regix1/lancache-pics](https://github.com/regix1/lancache-pics). Since October 29, 2026, the original has published maps with about 81,000 depots instead of about 250,000, missing most apps with IDs above about 1,050,000 ([regix1/lancache-pics#1](https://github.com/regix1/lancache-pics/issues/1)).
 
 The cause: after about 40,000 apps in one anonymous session, Steam keeps answering PICS requests but leaves out every app's depots. Nothing failed, so the short map was published. This fork:
 
