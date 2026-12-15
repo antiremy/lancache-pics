@@ -52,8 +52,9 @@ jobs:
         id: mode
         run: |
           if [ "${{ github.event_name }}" == "schedule" ]; then
-            # Check if it's Sunday (day 0) for full update
-            if [ "$(date -u +%u)" == "7" ]; then
+            # Only the weekly timer starts a full run. The hourly timer also
+            # fires on Sundays and must stay incremental.
+            if [ "${{ github.event.schedule }}" == "0 4 * * 0" ]; then
               echo "mode=full" >> $GITHUB_OUTPUT
               echo "Running scheduled FULL update (weekly Sunday)"
             else
