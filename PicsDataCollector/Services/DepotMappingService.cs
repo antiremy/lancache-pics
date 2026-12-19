@@ -260,6 +260,19 @@ public class DepotMappingService
         }
     }
 
+    // PICS keeps header_image per language, e.g. { english "31bac6b2.../header.jpg" }.
+    // Newer games have a hash folder in the path, so the plain header.jpg 404s for them.
+    internal static string? HeaderImagePath(KeyValue? common)
+    {
+        var image = common?["header_image"];
+        if (image == null || image == KeyValue.Invalid) return null;
+
+        var english = image["english"]?.AsString();
+        if (!string.IsNullOrEmpty(english)) return english;
+
+        return image.AsString();
+    }
+
     internal List<uint> ProcessAppDepots(uint appId, KeyValue kv)
     {
         var dlcAppIdsToScan = new List<uint>();
@@ -275,9 +288,7 @@ public class DepotMappingService
             _appNames[appId] = appName;
             _appTypes[appId] = appType;
 
-            // Read header_image from PICS — newer games use hash-based paths
-            // e.g. "31bac6b2eccf09b368f5e95ce510bae2baf3cfcd/header.jpg" or just "header.jpg"
-            var headerImage = common?["header_image"]?.AsString();
+            var headerImage = HeaderImagePath(common);
             if (!string.IsNullOrEmpty(headerImage))
             {
                 var imageUrl = $"https://{CdnDomains[0]}{CdnBasePath}/{appId}/{headerImage}";
