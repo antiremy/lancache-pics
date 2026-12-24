@@ -1,3 +1,5 @@
+using System.Text.Json;
+using PicsDataCollector.Models;
 using PicsDataCollector.Services;
 
 namespace PicsDataCollector;
@@ -15,6 +17,7 @@ class Program
         bool fullUpdate = args.Contains("--full");
         string? resolveDepotsArg = GetArgValue(args, "--resolve-depots");
         string? resolveDepotsFileArg = GetArgValue(args, "--resolve-depots-file");
+        string? knownAppsFileArg = GetArgValue(args, "--known-apps-file");
 
         if (incrementalOnly && fullUpdate)
         {
@@ -70,6 +73,19 @@ class Program
         {
             orphanDepotIds = orphanDepotIds.Distinct().ToList();
             Console.WriteLine($"Orphan depots to resolve: {orphanDepotIds.Count}");
+        }
+
+        var knownApps = new List<KnownApp>();
+        if (knownAppsFileArg != null)
+        {
+            if (!File.Exists(knownAppsFileArg))
+            {
+                Console.WriteLine($"Error: Known apps file not found: {knownAppsFileArg}");
+                return 1;
+            }
+
+            knownApps = JsonSerializer.Deserialize<List<KnownApp>>(await File.ReadAllTextAsync(knownAppsFileArg), JsonSerializerOptions.Web) ?? [];
+            Console.WriteLine($"Known apps to add: {knownApps.Count}");
         }
 
         try
@@ -182,6 +198,8 @@ class Program
                 Console.WriteLine($"Orphan depot resolution: {resolved} of {orphanDepotIds.Count} depots resolved");
                 Console.WriteLine();
             }
+
+            mappingService.AddKnownApps(knownApps);
 
             // Validate header image URLs against CDN domains
             Console.WriteLine();
