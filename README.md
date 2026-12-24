@@ -149,8 +149,11 @@ dotnet run -- --resolve-depots-file depots.txt # re-resolve depots from file
 | `--full` | Full enumeration of all active apps |
 | `--resolve-depots <ids>` | Comma-separated depot IDs to re-resolve |
 | `--resolve-depots-file <path>` | File with one depot ID per line to re-resolve |
+| `--known-apps-file <path>` | JSON file of apps to add by hand |
 
 The workflow passes `extra-depots.txt` to every run. It lists depots whose apps Steam leaves out of `IStoreService/GetAppList`, such as Fall Guys, so a normal run never asks about them. Add a depot there when a game you download stays unnamed but Steam shows its app to anonymous logins.
+
+It also passes `known-apps.json`, for games Steam hides from anonymous logins, such as Deadlock. Each entry gives the app's name, type, depots and banner. `headerImage` is the part of the store page's banner link after the app ID, without the `?t=` ending. If Steam starts to show any of an entry's depots, Steam's answer is used and the entry is ignored.
 
 No arguments defaults to auto-detection: incremental if existing data is found, full otherwise.
 

@@ -231,6 +231,25 @@ public class DepotMappingService
         return newlyResolved;
     }
 
+    // Steam hides some apps, such as Deadlock, from anonymous sessions. Those are
+    // listed by hand, and the list is ignored once Steam shows any of their depots.
+    public void AddKnownApps(IEnumerable<KnownApp> apps)
+    {
+        foreach (var app in apps)
+        {
+            if (app.Depots.Any(_depotRelationships.ContainsKey)) continue;
+
+            _appNames[app.AppId] = app.Name;
+            _appTypes[app.AppId] = app.Type;
+            _appHeaderImages[app.AppId] = $"https://{CdnDomains[0]}{CdnBasePath}/{app.AppId}/{app.HeaderImage}";
+            foreach (var depotId in app.Depots)
+            {
+                _depotOwners[depotId] = app.AppId;
+                AddAppToDepot(depotId, app.AppId);
+            }
+        }
+    }
+
     private async Task ProcessBatchAsync(uint[] batch, HashSet<uint> allAppIds, int batchNumber)
     {
         // Process apps and collect DLC apps to scan
